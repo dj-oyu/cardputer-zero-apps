@@ -159,6 +159,13 @@ impl DocBackend {
             DocBackend::Simple => Box::new(SimpleDoc::from_text("")),
         }
     }
+    /// 中身を渡して作る（ZClaw の返事のタブなど、ファイルの無い文書）。
+    pub fn from_text(self, text: &str) -> Box<dyn TextDoc + Send> {
+        match self {
+            DocBackend::Buffer => Box::new(zc_buffer::Buffer::from_text(text)),
+            DocBackend::Simple => Box::new(SimpleDoc::from_text(text)),
+        }
+    }
     /// ファイルを読んで作る。**batch スレッドで呼ぶ**。
     pub fn load(self, path: &Path, cancel: &CancelToken) -> io::Result<Box<dyn TextDoc + Send>> {
         self.load_noting(path, cancel, None)

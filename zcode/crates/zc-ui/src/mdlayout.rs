@@ -111,6 +111,8 @@ struct Ch {
 pub struct MdLayouter {
     doc: Rc<RefCell<MdDocument>>,
     line: MdLine,
+    /// カーソル行を、カーソル行でないときの見た目で解析したもの（行頭の記号の幅を知るため）。
+    plain: MdLine,
     chars: Vec<Ch>,
     breaks: Vec<u32>,
     /// 行の種類ごとのベースライン（最初に使うときにフォントから取る）。
@@ -120,7 +122,7 @@ pub struct MdLayouter {
 
 impl MdLayouter {
     pub fn new(doc: Rc<RefCell<MdDocument>>) -> MdLayouter {
-        MdLayouter { doc, line: MdLine::new(), chars: Vec::new(), breaks: Vec::new(), base: [None; 6], cell: None }
+        MdLayouter { doc, line: MdLine::new(), plain: MdLine::new(), chars: Vec::new(), breaks: Vec::new(), base: [None; 6], cell: None }
     }
     /// 共有している解析結果。
     pub fn doc(&self) -> &Rc<RefCell<MdDocument>> {
@@ -183,9 +185,20 @@ impl LineLayouter for MdLayouter {
         let cur = input.cursor_line;
         let cursor = cur.then_some(input.line);
         match self.doc.try_borrow() {
-            Ok(d) => d.line_into(input.line, input.text, cursor, &mut self.line),
+            Ok(d) => {
+                d.line_into(input.line, input.text, cursor, &mut self.line);
+                if cur {
+                    d.line_into(input.line, input.text, None, &mut self.plain);
+                }
+            }
             // アプリが書き換えている最中: 1 行だけの解析で組む
-            Err(_) => MdDocument::new().line_into(u32::MAX, input.text, cursor.map(|_| u32::MAX), &mut self.line),
+            Err(_) => {
+                let d = MdDocument::new();
+                d.line_into(u32::MAX, input.text, cursor.map(|_| u32::MAX), &mut self.line);
+                if cur {
+                    d.line_into(u32::MAX, input.text, None, &mut self.plain);
+                }
+            }
         }
         let block = self.line.block;
         let row = match block {
@@ -234,6 +247,28 @@ impl LineLayouter for MdLayouter {
             };
             self.chars.push(Ch { ch, adv, font, style, hidden });
         }
+
+        // カーソル行の箇条書き・字下げした行: 行頭の字下げと記号（カーソル行でなければ隠す
+        // もの）を本文の左に出して、本文の位置をカーソル行でないときとそろえる。字下げの
+        // 空白は入れ子の深さ（`indent`）にもう数えてあるので、そのまま足すと二重になり、
+        // Tab を押すたびに行が大きく右へ飛び、カーソルが離れると戻る（2026-12-14）
+        let first_x = if cur && !code && (matches!(block, MdBlock::ListItem { .. }) || input.text.starts_with([' ', '\t'])) {
+            let mut hidden_end = 0u32;
+            for r in &self.plain.runs {
+                if !r.hidden || r.range.start > hidden_end {
+                    break;
+                }
+                hidden_end = r.range.end;
+            }
+            let prefix: i32 = input.text.char_indices().zip(&self.chars).take_while(|((bi, _), _)| (*bi as u32) < hidden_end).map(|(_, c)| c.adv as i32).sum();
+            let check = matches!(self.plain.block, MdBlock::ListItem { checkbox: Some(_), .. });
+            let target = text_x + if check { CHECK_W + CHECK_GAP } else { 0 };
+            // 記号は左の余白の半分まではみ出してよい。それより外へ出るときはそこで止める
+            // （チェックボックスの行は本文が少し右へずれる）
+            (target - prefix).max(MD_PAD_L / 2 + quote * QUOTE_INDENT)
+        } else {
+            first_x
+        };
 
         // つぶす行: 文字は全部幅 0 にして、低い表示行 1 つに入れる
         let squash = if cur {
@@ -465,6 +500,20 @@ mod tests {
     }
 
     #[test]
+    fn cursor_line_keeps_list_text_in_place() {
+        // カーソル行でも、入れ子の箇条書きの本文の位置は変わらない（行頭の空白と記号は左へ出す）
+        let Some(mut f) = Fx::new("- a\n  - b\n    - c\n\t- d") else { return };
+        for (line, col) in [(0, 2), (1, 4), (2, 6), (3, 3)] {
+            let off = f.layout(line, false).caret(col).x;
+            let on = f.layout(line, true).caret(col).x;
+            assert_eq!(on, off, "行 {line}");
+        }
+        // 深いほど右
+        assert!(f.layout(0, true).caret(2).x < f.layout(1, true).caret(4).x);
+        assert!(f.layout(1, true).caret(4).x < f.layout(2, true).caret(6).x);
+    }
+
+    #[test]
     fn layout_keeps_every_char_and_hides_markers() {
         let Some(mut f) = Fx::new(SAMPLE) else { return };
         for line in 0..f.doc.0.len() as u32 {
@@ -493,8 +542,9 @@ mod tests {
         let l = f.layout(2, false);
         assert_eq!((l.height(), l.caret(0).x), (12, MD_PAD_L + 9 + 11));
         assert!(l.decos().len() >= 5, "点と、チェックボックスの枠");
+        // カーソル行は記号から。記号は左の余白の半分で止まる
         let l = f.layout(2, true);
-        assert_eq!(l.caret(0).x, MD_PAD_L + 9);
+        assert_eq!(l.caret(0).x, MD_PAD_L / 2);
         assert!(l.decos().is_empty());
         // 見出し 2: 上に 1 あけて 15
         assert_eq!(f.layout(4, false).height(), 16);

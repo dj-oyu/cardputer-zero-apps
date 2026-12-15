@@ -96,6 +96,7 @@ pub const BINDINGS: &[Binding] = &[
     b("Markdown", "チェックボックスを切り替え", "Ctrl+Enter", Command::ToggleCheckbox),
     b("Markdown", "太字", "Alt+B", Command::Bold),
     b("Markdown", "斜体", "Alt+I", Command::Italic),
+    b("Markdown", "ZClaw に送る（要約・質問）", "Alt+Z", Command::SendToZClaw),
     b("日本語入力", "かなモードへ", "Ctrl+J", Command::ImeOn),
     // ビルド係の言語サーバー（`RemoteLang::has_lsp` の言語。docs/lsp-design.md）。F8 は手元の診断だけでオフラインでも効く
     b("型の情報", "型と説明", "Ctrl+H", Command::Hover),

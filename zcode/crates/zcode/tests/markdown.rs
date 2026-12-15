@@ -170,3 +170,37 @@ fn mock11_source_screen() {
     lp.keys(&mut ed, &[chord('v', Mods::CTRL | Mods::SHIFT)]);
     check(&mut ed, "md-source.png");
 }
+
+/// 字下げの段がそろっていない箇条書き（docs/indent-mock.html と同じ見本）。
+const LIST: &str = "# 買い物リスト
+- 野菜
+  - にんじん
+   - たまねぎ
+    - じゃがいも
+- 工具
+  - はんだ
+      - フラックス
+";
+
+fn list_memo() -> EditorScreen {
+    let at = Pos::new(3, LIST.lines().nth(3).unwrap().chars().count() as u32);
+    editor("list.md", LIST, (at, at))
+}
+
+/// プレビューでは、カーソル行だけ行頭の空白を段ごとの色帯で見せる。ずれた 1 空白は赤。
+/// ステータスバーに、ずれた行の数（「ずれ 1」。3 空白の行だけ。6 空白は段を飛ばしただけ）。
+#[test]
+fn indent_guide_on_preview_cursor_line() {
+    let mut ed = list_memo();
+    assert_eq!(ed.markdown_preview(), Some(true));
+    check(&mut ed, "md-indent-preview.png");
+}
+
+/// ソース表示では、全部の行に色帯を敷く。
+#[test]
+fn indent_guide_in_source_view() {
+    let mut lp = Loop::new();
+    let mut ed = list_memo();
+    lp.keys(&mut ed, &[chord('v', Mods::CTRL | Mods::SHIFT)]);
+    check(&mut ed, "md-indent-source.png");
+}

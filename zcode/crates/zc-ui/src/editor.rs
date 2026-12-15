@@ -18,6 +18,7 @@
 //!   外から見える桁（[`EditorView::point_of`]・[`EditorView::pos_at`]・選択・波線）は
 //!   いつも文書の桁で、表示上の桁との行き来はビューの中で済ませる
 
+use crate::indentguide::{cell_colors, indent_cells, IndentCell, IndentUnit};
 use crate::textlayout::{DecoKind, LineInput, LineLayout, LineLayouter};
 use crate::RenderCx;
 use zc_core::{palette, Attrs, BlendLut, Color, Damage, LineChange, LineSource, Pos, Priority, Rect, RowRange, Span};
@@ -362,6 +363,9 @@ pub struct EditorView {
     plans: Vec<(Painted, Plan)>,
     page: u32,
     stats: RenderStats,
+    /// 行頭の字下げを段ごとの色帯で見せるときの 1 段（`None` なら見せない）。
+    guide: Option<IndentUnit>,
+    guide_cells: Vec<IndentCell>,
 }
 
 impl EditorView {
@@ -391,6 +395,8 @@ impl EditorView {
             plans: Vec::new(),
             page: 1,
             stats: RenderStats::default(),
+            guide: None,
+            guide_cells: Vec::new(),
         }
     }
     /// コード表示（等幅・既定の大きさ）のビュー。
@@ -412,6 +418,18 @@ impl EditorView {
             Some((a, b)) => (a.min(lo), b.max(hi)),
             None => (lo, hi),
         });
+    }
+
+    /// 行頭の字下げを、段ごとの色帯で見せる（`None` で消す。`indentguide`）。
+    /// カーソルで組み方が変わる行の組み方（Markdown のプレビュー）ではカーソル行だけに敷く。
+    pub fn set_indent_guide(&mut self, unit: Option<IndentUnit>) {
+        if self.guide != unit {
+            self.guide = unit;
+            self.invalidate();
+        }
+    }
+    pub fn indent_guide(&self) -> Option<IndentUnit> {
+        self.guide
     }
 
     /// 選択範囲とカーソル（`head`）を置く。選択が無ければ `anchor == head`。
@@ -787,6 +805,10 @@ impl EditorView {
                 splice_preedit(&mut self.text, &mut self.spans, head.col, &self.pre.text)
             });
             let doc_len = p.layout.len_chars().saturating_sub(if pre_at.is_some() { pre_n } else { 0 });
+            match self.guide {
+                Some(u) if is_cur || !cursor_dep => indent_cells(&self.text, u, &mut self.guide_cells),
+                _ => self.guide_cells.clear(),
+            }
             let params = PaintLine {
                 area,
                 clip_bottom: if partial { area.bottom() } else { bottom_y },
@@ -802,6 +824,7 @@ impl EditorView {
                 newline_w: cell,
                 marks: &self.marks,
                 preedit: pre_at.map(|at| (at, pre_n, &self.pre.segs[..])),
+                guide: &self.guide_cells,
             };
             paint_line(cx, &p.layout, &self.text, &params, &mut lut);
             let rows = RowRange::new(p.y.max(top_y) as u16, (p.y + p.height as i32).clamp(top_y, area.bottom()) as u16);
@@ -850,6 +873,12 @@ impl EditorView {
         }
         h.u32(line);
         h.u32(self.vp.scroll_x as u32);
+        if let Some(g) = self.guide {
+            h.u32(match g {
+                IndentUnit::Tab => 0x4755_0000,
+                IndentUnit::Spaces(n) => 0x4755_0100 | n as u32,
+            });
+        }
         h.u32(lay.height() as u32 | (lay.rows().len() as u32) << 16);
         if lay.sig() != 0 {
             h.u32(0x4c41_5900);
@@ -957,6 +986,8 @@ struct PaintLine<'a> {
     /// 未確定文字列: `(挟んだ桁, 文字数, 区間ごとの文字位置と見た目)`。あれば、`sel`・
     /// `caret`・`marks` の桁（文書の桁）を表示上の桁に直してから使う。
     preedit: Option<(u32, u32, &'a [PreSeg])>,
+    /// 行頭の空白 1 字ずつの段（色帯。空なら敷かない）。
+    guide: &'a [IndentCell],
 }
 
 /// 論理行 1 つを描く（背景 → 行番号 → 選択 → 文字 → 下線・波線 → カーソル）。
@@ -1024,6 +1055,24 @@ fn paint_line(cx: &mut RenderCx<'_>, lay: &LineLayout, text: &str, p: &PaintLine
             }
         }
         let x_of = |col: u32| p.origin_x + xs[(col.clamp(row.chars.start, row.chars.end) - row.chars.start) as usize];
+        // 字下げの色帯（行頭の空白。隠した文字は幅が 0 なので塗られない）
+        for (c, cell) in p.guide.iter().enumerate() {
+            let c = c as u32;
+            if c < row.chars.start || c >= row.chars.end {
+                continue;
+            }
+            let (x0, x1) = (x_of(c), x_of(c + 1));
+            let (a, b) = (x0.clamp(cl, cr), x1.clamp(cl, cr));
+            if b <= a {
+                continue;
+            }
+            let (band, dot) = cell_colors(*cell, p.bg);
+            cx.canvas.fill_rect(Rect::new(a as i16, top as i16, (b - a) as u16, h), band);
+            let (dx, dy) = ((x0 + x1 - 1) / 2, ry + row.height as i32 / 2);
+            if dx >= cl && dx < cr && dy >= top && dy < bot {
+                cx.canvas.fill_rect(Rect::new(dx as i16, dy as i16, 1, 1), dot);
+            }
+        }
         // 選択範囲の背景
         let sel = p.sel.map(|(a, b, nl)| {
             let (a, b) = (disp(a, true), disp(b, false).max(disp(a, true)));

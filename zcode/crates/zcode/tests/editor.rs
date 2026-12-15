@@ -195,6 +195,83 @@ fn typing_newline_indent_and_undo(backend: DocBackend) {
     assert_eq!(a, h);
 }
 
+/// `name` のファイルとして `text` を開いたエディタ。
+fn editor_named(backend: DocBackend, name: &str, text: &str) -> EditorScreen {
+    let cfg = EditorConfig { backend, root: PathBuf::from("/nonexistent"), files: vec![PathBuf::from(name)] };
+    let mut ed = EditorScreen::new(cfg);
+    let doc: Box<dyn zcode::doc::TextDoc + Send> = match backend {
+        DocBackend::Simple => Box::new(SimpleDoc::from_text(text)),
+        DocBackend::Buffer => Box::new(zc_buffer::Buffer::from_text(text)),
+    };
+    ed.open_doc(Some(PathBuf::from("/nonexistent").join(name)), name, doc, None);
+    ed
+}
+
+both!(tab_indent_keeps_its_grid, tab_indent_keeps_its_grid_simple, tab_indent_keeps_its_grid_buffer);
+fn tab_indent_keeps_its_grid(backend: DocBackend) {
+    let shift_tab = KeyEvent::new(Key::Tab, Mods::SHIFT);
+    let mut lp = Loop::new();
+    // 1 行の中を選んで Tab: 選んだ字を消さずに、行を 1 段下げる
+    let mut ed = editor_with(backend, "hello world");
+    lp.keys(&mut ed, &[key(Key::End), KeyEvent::new(Key::Left, Mods::SHIFT), KeyEvent::new(Key::Left, Mods::SHIFT), key(Key::Tab)]);
+    assert_eq!(text(&ed), "    hello world");
+    lp.keys(&mut ed, &[shift_tab]);
+    assert_eq!(text(&ed), "hello world");
+    // 全角の字のあとの Tab は、表示の桁で次の字下げ位置まで（「あい」は 4 桁 → 8 桁目へ）
+    let mut ed = editor_with(backend, "あい");
+    lp.keys(&mut ed, &[key(Key::End), key(Key::Tab)]);
+    assert_eq!(text(&ed), "あい    ");
+    // 字下げの中の BackSpace は 1 段ずつ戻る。半端な位置からは、手前の段まで
+    let mut ed = editor_with(backend, "      x");
+    lp.keys(&mut ed, &[key(Key::End), key(Key::Left)]);
+    assert_eq!(cursor(&ed), Pos::new(0, 6));
+    lp.keys(&mut ed, &[key(Key::Backspace)]);
+    assert_eq!(text(&ed), "    x");
+    lp.keys(&mut ed, &[key(Key::Backspace)]);
+    assert_eq!(text(&ed), "x");
+    lp.keys(&mut ed, &[ctrl('z')]);
+    assert_eq!(text(&ed), "    x");
+}
+
+both!(markdown_indent, markdown_indent_simple, markdown_indent_buffer);
+fn markdown_indent(backend: DocBackend) {
+    let mut lp = Loop::new();
+    // `:` で終わる行のあとでも、Markdown は深くしない（次の箇条書きが入れ子にならない）
+    let mut ed = editor_named(backend, "m.md", "");
+    lp.type_str(&mut ed, "手順:\n- a");
+    assert_eq!(text(&ed), "手順:\n- a");
+    // 箇条書きの行の Tab は、カーソルの位置によらず項目ごと 1 段下げる
+    lp.keys(&mut ed, &[key(Key::Esc), key(Key::Tab)]);
+    assert_eq!(text(&ed), "手順:\n  - a");
+    assert_eq!(cursor(&ed), Pos::new(1, 5));
+    lp.keys(&mut ed, &[KeyEvent::new(Key::Tab, Mods::SHIFT)]);
+    assert_eq!(text(&ed), "手順:\n- a");
+    // 開いたファイルの字下げに合わせる（4 文字で揃っている Markdown）
+    let mut ed = editor_named(backend, "n.md", "- a\n    - b\n        - c\n    - d");
+    lp.keys(&mut ed, &[key(Key::Tab)]);
+    assert_eq!(text(&ed), "    - a\n    - b\n        - c\n    - d");
+}
+
+both!(zclaw_reply_opens_a_markdown_tab, zclaw_reply_opens_a_markdown_tab_simple, zclaw_reply_opens_a_markdown_tab_buffer);
+fn zclaw_reply_opens_a_markdown_tab(backend: DocBackend) {
+    let mut lp = Loop::new();
+    let mut ed = editor_named(backend, "memo.md", "# メモ\n- a");
+    // Alt+Z で指示の入力欄。Esc でやめる（送らない）
+    lp.keys(&mut ed, &[KeyEvent::new(Key::Char('z'), Mods::ALT)]);
+    lp.keys(&mut ed, &[key(Key::Esc)]);
+    assert_eq!(ed.tab_count(), 1);
+    // 返事は Markdown の新しいタブ（ファイルは無い）に、指示と一緒に出る
+    lp.with(|cx| ed.on_event(AppEvent::ZClaw { name: "memo.md".into(), instruction: String::new(), result: Ok("a のメモです。\n".into()) }, cx));
+    assert_eq!(ed.tab_count(), 2);
+    assert_eq!(text(&ed), loaded(backend, "# ZClaw: memo.md\n\n> 要約\n\na のメモです。"));
+    assert_eq!(ed.active_path(), None);
+    assert_eq!(ed.markdown_preview(), Some(true));
+    // 失敗はステータスバーに
+    lp.with(|cx| ed.on_event(AppEvent::ZClaw { name: "memo.md".into(), instruction: "why".into(), result: Err("ZClaw のゲートウェイにつながらない".into()) }, cx));
+    assert_eq!(ed.tab_count(), 2);
+    assert!(ed.message().unwrap().contains("つながらない"));
+}
+
 both!(quit_and_close_ask_when_modified, quit_and_close_ask_when_modified_simple, quit_and_close_ask_when_modified_buffer);
 fn quit_and_close_ask_when_modified(backend: DocBackend) {
     let mut lp = Loop::new();

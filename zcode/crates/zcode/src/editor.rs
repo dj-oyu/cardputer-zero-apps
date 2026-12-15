@@ -29,7 +29,7 @@ use crate::doc::{DocBackend, TextDoc};
 use crate::intel::{self, CheckFail};
 use crate::remote::{LspAsk, OverlaySource, RemoteClient, RemoteEvent, RemoteJob, RemoteReq};
 use crate::save::{SaveOk, SaveRequest, Saver, StoreSaver};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::rc::Rc;
@@ -48,7 +48,7 @@ use zc_term::{ReadBudget, Term, TermCommand, TermEvent};
 use zc_markdown::MdDocument;
 use zc_ui::{ShortcutList, ShortcutRow};
 use zc_store::{BackupPolicy, DocBackup, Restore, Snapshot};
-use zc_ui::{CandidatePopup, CandidateRow, CodeLayouter, FolderPicker, MdLayouter, MiniBuffer, PaneMap, PreeditStyle, PreeditView, MINI_H};
+use zc_ui::{CandidatePopup, CandidateRow, Chip, CodeLayouter, FolderPicker, IndentUnit, MdLayouter, MiniBuffer, PaneMap, PreeditStyle, PreeditView, MINI_H};
 use zc_ui::{CompletionPopup, EditorStatus, EditorView, FileTree, ImeMode, PickerList, PopupItem, RenderCx, SpanSource, StatusBar, Tab, TabBar, TerminalPanel, Widget};
 
 #[path = "editor_lsp.rs"]
@@ -62,6 +62,8 @@ const BLINK: Duration = Duration::from_millis(530);
 const BLINKS_AFTER_KEY: u32 = 20;
 /// メインで同期してハイライトする行数の上限（§7.3）。
 const HL_BUDGET: u32 = 2000;
+/// タブ 1 つの桁数（`zc_buffer::Buffer` と `zc_ui` の `CodeLayouter` の既定と同じ）。
+const TAB_WIDTH: u32 = 4;
 /// エラーを知らせるときのステータスバーの色（モック 4）。
 const STATUS_ERROR: Color = Color::hex(0xa1260d);
 /// 実行が終了コード 0 で終わったときのステータスバーの色（モック 4 の「緑系」）。
@@ -282,6 +284,14 @@ struct Lang {
 }
 
 impl Lang {
+    /// Enter で、`:` や開き括弧で終わる行の次を 1 段深くするか。文章（Markdown・テキスト）では
+    /// しない（「手順:」の次の行が字下げされて、箇条書きの入れ子になってしまう）。
+    fn deepens(&self) -> bool {
+        !matches!(self.name.as_str(), "Markdown" | "Plain Text")
+    }
+    fn is_markdown(&self) -> bool {
+        self.name == "Markdown"
+    }
     /// `zc-highlight` に登録のある言語なら、その設定。
     fn info(&self) -> Option<&'static LanguageInfo> {
         self.id.map(|id| Registry::builtin().info(id))
@@ -352,6 +362,8 @@ struct DocTab {
     pending_restore: Option<(String, Pos)>,
     /// コードの字（ソース表示に戻すときの組み方）。
     code: CodeFont,
+    /// 字下げのずれのある行の数と、数えた版（ステータスバーの「ずれ N」）。
+    off_grid: Cell<Option<(Version, u32)>>,
 }
 
 /// この行数までの Markdown は、全体の解析をメインで行う（超えたら batch）。実機で
@@ -448,6 +460,7 @@ impl DocTab {
             md: None,
             pending_restore: None,
             code,
+            off_grid: Cell::new(None),
         };
         if code != CodeFont::STANDARD {
             t.view.set_layouter(Box::new(code.layouter()));
@@ -490,6 +503,21 @@ impl DocTab {
         }
         self.view.set_marks(intel::marks_of(&self.diags, self.doc.len_lines()));
     }
+    /// 字下げのずれ（段に割り切れない行頭の空白）のある行の数。版ごとに 1 回だけ数える。
+    fn off_grid_lines(&self) -> u32 {
+        let v = self.doc.version();
+        if let Some((at, n)) = self.off_grid.get() {
+            if at == v {
+                return n;
+            }
+        }
+        let n = match (self.loading, IndentUnit::from_indent(&self.lang.indent)) {
+            (false, Some(u)) => zc_ui::indentguide::count_off_grid(self.doc.as_lines(), u, self.lang.is_markdown()),
+            _ => 0,
+        };
+        self.off_grid.set(Some((v, n)));
+        n
+    }
     /// ビルド係での扱い（`language.toml` の `remote`）。
     fn remote_lang(&self) -> Option<RemoteLang> {
         self.lang.info().and_then(|i| i.remote).and_then(RemoteLang::parse)
@@ -498,7 +526,17 @@ impl DocTab {
     fn detect_language(&mut self) {
         let mut first = String::new();
         self.doc.line(0, &mut first);
-        self.lang = Lang::detect(self.path.as_deref(), &first);
+        // ファイルの無いタブは、名前に拡張子があればそれで決める（ZClaw の返事のタブ）
+        let named = PathBuf::from(&self.title);
+        let path = self.path.as_deref().or(named.extension().is_some().then_some(named.as_path()));
+        self.lang = Lang::detect(path, &first);
+        // ファイルの字下げ（タブ / 空白の数）が言語の既定と違えば、ファイルに合わせる
+        if let Some(ind) = crate::indent::detect(self.doc.as_lines()) {
+            self.lang.indent = ind;
+        }
+        // 行頭の空白を、字下げ 1 段ごとの色帯で見せる（docs/indent-mock.html 案 A）
+        self.view.set_indent_guide(IndentUnit::from_indent(&self.lang.indent));
+        self.off_grid.set(None);
         self.hl = self.lang.id.map(|lang| Hl { lang, hl: Highlighter::new(Some(lang)), dirty: true, rest_pending: None });
         self.view.recheck_all();
         // Markdown はライブプレビューで開く（ソース表示にしていたら、そのまま）
@@ -612,6 +650,8 @@ enum PromptKind {
     GotoLine,
     Find,
     SaveAs,
+    /// ZClaw に送る指示（空なら要約）。
+    ZClaw,
 }
 
 struct Prompt {
@@ -696,6 +736,8 @@ pub struct EditorScreen {
     clipboard: String,
     prompt: Option<Prompt>,
     last_find: String,
+    /// ZClaw に送って返事を待っている文書のタブ名。
+    zclaw_waiting: Option<String>,
     /// ステータスバーに出す知らせ（次の打鍵で消える）と、エラーかどうか。
     message: Option<(String, bool)>,
     /// 知らせをステータスバーの右に出す（左のファイル名・行・桁と件数は残す。モック 13）。
@@ -825,6 +867,7 @@ impl EditorScreen {
             clipboard: String::new(),
             prompt: None,
             last_find: String::new(),
+            zclaw_waiting: None,
             message: None,
             message_right: false,
             confirm: None,
@@ -2124,6 +2167,13 @@ impl EditorScreen {
             Command::ToggleCheckbox if self.focus == Focus::Editor => self.toggle_checkbox(),
             Command::Bold if self.focus == Focus::Editor => self.wrap_selection("**"),
             Command::Italic if self.focus == Focus::Editor => self.wrap_selection("*"),
+            Command::SendToZClaw if !self.tabs.is_empty() => match &self.zclaw_waiting {
+                Some(name) => self.say(format!("ZClaw の返事を待っている（{name}）"), false),
+                None => {
+                    self.prompt = Some(Prompt { kind: PromptKind::ZClaw, text: String::new() });
+                    self.status_due = true;
+                }
+            },
             Command::GotoLine | Command::Find if !self.tabs.is_empty() => {
                 let kind = if cmd == Command::Find { PromptKind::Find } else { PromptKind::GotoLine };
                 let text = if kind == PromptKind::Find { self.last_find.clone() } else { String::new() };
@@ -2177,12 +2227,29 @@ impl EditorScreen {
                 let before: String = line.chars().take(at.col as usize).collect();
                 let mut s = String::from("\n");
                 s.extend(before.chars().take_while(|c| *c == ' ' || *c == '\t'));
-                if before.trim_end().ends_with([':', '{', '[', '(']) {
+                if tab.lang.deepens() && before.trim_end().ends_with([':', '{', '[', '(']) {
                     s.push_str(&tab.lang.indent);
                 }
                 doc.insert(&s)
             }
-            Command::Backspace => doc.delete_backward(),
+            Command::Backspace => {
+                // 行頭の字下げ（空白だけ）の中では、1 つ前の字下げ位置まで消す
+                let (a, h) = doc.selection();
+                let mut line = String::new();
+                if a == h && a.col > 0 {
+                    doc.line(a.line, &mut line);
+                }
+                let before: String = line.chars().take(a.col as usize).collect();
+                match crate::indent::backspace_width(&before, &tab.lang.indent, TAB_WIDTH) {
+                    Some(n) => {
+                        doc.break_undo_group();
+                        let c = doc.replace_range(Pos::new(a.line, a.col - n), a, "");
+                        doc.break_undo_group();
+                        c
+                    }
+                    None => doc.delete_backward(),
+                }
+            }
             Command::DeleteForward => doc.delete_forward(),
             Command::Undo => doc.undo(),
             Command::Redo => doc.redo(),
@@ -2212,17 +2279,26 @@ impl EditorScreen {
             }
             Command::Indent => {
                 let (a, h) = doc.selection();
-                if a.line != h.line {
+                let mut line = String::new();
+                doc.line(a.line, &mut line);
+                if a != h {
+                    // 選択があれば（1 行の中でも）選択のかかる行を字下げする。選択した文字を
+                    // 空白で置き換えて消してしまわない
                     doc.indent_lines(&tab.lang.indent, false)
+                } else if tab.lang.is_markdown() && crate::indent::is_md_list_item(&line) {
+                    // Markdown の箇条書きの行は、カーソルがどこでも項目ごと 1 段深くする
+                    let ind = tab.lang.indent.clone();
+                    doc.break_undo_group();
+                    let c = doc.replace_range(Pos::new(a.line, 0), Pos::new(a.line, 0), &ind);
+                    let col = a.col + ind.chars().count() as u32;
+                    doc.set_selection(Pos::new(a.line, col), Pos::new(a.line, col));
+                    doc.break_undo_group();
+                    c
                 } else {
-                    // Tab は直前の文字入力と別の取り消し単位にする
-                    let s = if tab.lang.indent.starts_with('\t') {
-                        "\t".to_string()
-                    } else {
-                        // 次の字下げ位置まで空白を入れる
-                        let w = tab.lang.indent.chars().count().max(1) as u32;
-                        " ".repeat((w - a.min(h).col % w) as usize)
-                    };
+                    // 次の字下げ位置（表示の桁。全角・タブを数える）まで入れる。Tab は直前の
+                    // 文字入力と別の取り消し単位にする
+                    let before: String = line.chars().take(a.col as usize).collect();
+                    let s = crate::indent::tab_fill(&before, &tab.lang.indent, TAB_WIDTH);
                     doc.break_undo_group();
                     let c = doc.insert(&s);
                     doc.break_undo_group();
@@ -2291,6 +2367,52 @@ impl EditorScreen {
         }
     }
 
+    /// いまのタブの中身を ZClaw に送る。返事は専用のスレッドで待ち（数分かかることがある）、
+    /// [`AppEvent::ZClaw`] で受けて新しいタブに出す。
+    fn send_to_zclaw(&mut self, instruction: String, cx: &mut LoopCx<'_>) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let name = tab.title.clone();
+        let message = crate::zclaw::compose_message(&instruction, &name, &crate::edbench::doc_text(tab.doc.as_ref()));
+        let Some(home) = std::env::var_os("HOME") else {
+            self.say("HOME が無いので ZClaw の設定を読めない", true);
+            return;
+        };
+        let tx = cx.results.clone();
+        let (n, ins) = (name.clone(), instruction.clone());
+        let spawned = std::thread::Builder::new().name("zclaw".into()).spawn(move || {
+            let cfg = crate::zclaw::load_config(Path::new(&home));
+            let result = crate::zclaw::send(&cfg, &message);
+            tx.send(AppEvent::ZClaw { name: n, instruction: ins, result });
+        });
+        match spawned {
+            Ok(_) => {
+                self.say(format!("ZClaw に送った（{name}）。返事を待っている…"), false);
+                self.zclaw_waiting = Some(name);
+            }
+            Err(e) => self.say(format!("ZClaw に送れなかった: {e}"), true),
+        }
+    }
+
+    /// ZClaw の返事を、Markdown の新しいタブ（保存していない文書）に出す。
+    fn zclaw_done(&mut self, name: String, instruction: String, result: Result<String, String>) {
+        self.zclaw_waiting = None;
+        match result {
+            Ok(reply) => {
+                let stem = Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name.clone());
+                let title = format!("zclaw-{stem}.md");
+                let ask = instruction.trim();
+                let ask = if ask.is_empty() { "要約" } else { ask };
+                let text = format!("# ZClaw: {name}\n\n> {ask}\n\n{}\n", reply.trim_end());
+                let doc = self.cfg.backend.from_text(&text);
+                // 名前が .md なので、Markdown のライブプレビューで開く
+                self.open_doc(None, &title, doc, None);
+                self.set_focus(Focus::Editor);
+                self.say("ZClaw の返事を新しいタブに出した（保存するなら Ctrl+S）", false);
+            }
+            Err(e) => self.say(e, true),
+        }
+    }
+
     /// 入力欄が開いているあいだの打鍵。
     fn prompt_key(&mut self, ev: &KeyEvent, cx: &mut LoopCx<'_>) {
         use zc_core::Key;
@@ -2324,6 +2446,10 @@ impl EditorScreen {
                         // Enter は次を探す（欄は開いたまま。Esc で閉じる）
                         self.last_find = text.clone();
                         self.find(&text, ev.mods.shift());
+                    }
+                    PromptKind::ZClaw => {
+                        self.prompt = None;
+                        self.send_to_zclaw(text, cx);
                     }
                     PromptKind::SaveAs => {
                         self.prompt = None;
@@ -3211,6 +3337,7 @@ impl EditorScreen {
                 PromptKind::GotoLine => "行へ移動",
                 PromptKind::Find => "検索",
                 PromptKind::SaveAs => "保存する名前",
+                PromptKind::ZClaw => "ZClaw へ（空で要約）",
             };
             self.status.set_left(&format!("{label}: {}_", p.text));
             self.status.set_right("Enter 確定  Esc 閉じる");
@@ -3234,6 +3361,14 @@ impl EditorScreen {
                         }),
                     };
                     st.apply(&mut self.status);
+                    // 字下げのずれのある行があれば、赤い札で数を出す（幅が足りないので UTF-8 は外す）
+                    let off = t.off_grid_lines();
+                    if off > 0 {
+                        self.status.set_right(&t.lang.name);
+                        let mut chips = self.status.chips().to_vec();
+                        chips.insert(0, Chip { text: format!("ずれ {off}"), fg: Color::WHITE, bg: zc_ui::indentguide::OFF_COLOR });
+                        self.status.set_chips(chips);
+                    }
                     if let Some(m) = &t.md {
                         let left = format!("{}  {}", self.status.left(), if m.preview { "プレビュー" } else { "ソース" });
                         self.status.set_left(&left);
@@ -3459,6 +3594,7 @@ impl Screen for EditorScreen {
             }
             AppEvent::Remote(ev) => self.on_remote(ev, cx),
             AppEvent::RestoreFound(found) => self.offer_restore(found, cx),
+            AppEvent::ZClaw { name, instruction, result } => self.zclaw_done(name, instruction, result),
             AppEvent::MarkdownParsed { doc, parsed } => {
                 let Some(t) = self.tabs.iter_mut().find(|t| t.id == doc) else { return };
                 let version = t.doc.version();
