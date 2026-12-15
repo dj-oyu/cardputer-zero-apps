@@ -20,6 +20,7 @@ use zc_skk as _;
 
 pub mod editor;
 pub mod folder;
+pub mod indentguide;
 pub mod layout;
 pub mod mdlayout;
 pub mod picker;
@@ -33,6 +34,7 @@ pub mod tree;
 pub mod widgets;
 
 pub use folder::FolderPicker;
+pub use indentguide::{IndentCell, IndentUnit};
 pub use editor::{EditorView, LineMark, NoSpans, PreeditSeg, PreeditStyle, PreeditView, RenderStats, SpanSource, Viewport};
 pub use mdlayout::MdLayouter;
 pub use picker::{CompletionPopup, PickRow, PickerList, PopupItem, PopupMark};

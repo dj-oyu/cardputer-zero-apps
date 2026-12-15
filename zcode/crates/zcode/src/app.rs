@@ -60,6 +60,9 @@ pub enum AppEvent {
     RestoreFound(Option<zc_store::Restore>),
     /// batch が Markdown 全体を解析し終えた（版つき。古ければ捨てる）。
     MarkdownParsed { doc: DocId, parsed: Versioned<zc_markdown::MdDocument> },
+    /// ZClaw に送った文書の返事（[`crate::zclaw`]）。`name` は送った文書のタブ名、
+    /// `instruction` は打った指示（空なら要約）。
+    ZClaw { name: String, instruction: String, result: Result<String, String> },
 }
 
 impl std::fmt::Debug for AppEvent {
@@ -75,6 +78,7 @@ impl std::fmt::Debug for AppEvent {
             AppEvent::HighlightRest { doc, rest } => write!(f, "HighlightRest({doc:?}, {:?}, from {})", rest.version, rest.value.from_line),
             AppEvent::RestoreFound(r) => write!(f, "RestoreFound({:?})", r.as_ref().map(|r| r.snapshot.unsaved_count())),
             AppEvent::MarkdownParsed { doc, parsed } => write!(f, "MarkdownParsed({doc:?}, {:?})", parsed.version),
+            AppEvent::ZClaw { name, result, .. } => write!(f, "ZClaw({name}, {:?})", result.as_ref().map(|r| r.len())),
         }
     }
 }

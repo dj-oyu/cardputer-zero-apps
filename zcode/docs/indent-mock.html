@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>zcode 字下げの見せ方（案）</title>
+<style>
+  :root {
+    --bg: #1e1e1e; --tabbar: #2d2d2d; --fg: #d4d4d4; --dim: #858585; --line: #2a2a2a;
+    --status: #007acc; --kw: #569cd6; --ctl: #c586c0; --page: #111; --page-fg: #ddd;
+    /* 段の色（4 色で回る）とずれ */
+    --l1: 86,156,214; --l2: 78,201,176; --l3: 220,180,90; --l4: 197,134,192; --bad: 244,96,96;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--page); color: var(--page-fg); font: 14px/1.6 system-ui, sans-serif; padding: 24px 16px; }
+  h1 { font-size: 18px; margin-bottom: 4px; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  p.lead { color: #aaa; margin-bottom: 16px; max-width: 1320px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 24px; }
+  figure { width: 640px; max-width: 100%; }
+  figcaption { margin-top: 6px; color: #bbb; font-size: 13px; }
+  figcaption b { color: #fff; }
+  code { background: #222; padding: 0 3px; border-radius: 3px; }
+  /* 実寸 320x170 を 2 倍で表示 */
+  .lcd-wrap { width: 640px; max-width: 100%; aspect-ratio: 320/170; overflow: hidden; border: 5px solid #000; border-radius: 6px; }
+  .lcd { width: 320px; height: 170px; transform-origin: 0 0; transform: scale(2);
+         background: var(--bg); color: var(--fg); position: relative; overflow: hidden;
+         font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 9px; line-height: 11px; }
+  .tabs { position: absolute; left: 0; right: 0; top: 0; height: 13px; background: var(--tabbar); display: flex; }
+  .tab { padding: 1px 5px 0; color: #fff; background: var(--bg); border-top: 1px solid var(--status); white-space: nowrap; }
+  .status { position: absolute; left: 0; right: 0; bottom: 0; height: 11px; background: var(--status); color: #fff;
+            display: flex; justify-content: space-between; padding: 0 4px; font-size: 8px; line-height: 11px; }
+  .chip { background: rgba(255,255,255,.2); padding: 0 3px; border-radius: 2px; margin-left: 3px; }
+  .chip.bad { background: rgb(var(--bad)); }
+  .cursor { display: inline-block; width: 1px; height: 10px; background: #fff; vertical-align: -1px; margin-right: -1px; }
+  /* ソース表示 */
+  .ed { position: absolute; top: 13px; bottom: 11px; left: 0; right: 0; overflow: hidden; }
+  .row { height: 11px; display: block; white-space: pre; }
+  .row.cur { background: var(--line); }
+  .gut { display: inline-block; width: 17px; text-align: right; padding-right: 3px; color: #5a5a5a; }
+  .row.cur .gut { color: #c6c6c6; }
+  .k { color: var(--kw); } .c { color: var(--ctl); }
+  /* 案 A: 段ごとの色帯 */
+  .a1 { background: rgba(var(--l1),.22); } .a2 { background: rgba(var(--l2),.22); }
+  .a3 { background: rgba(var(--l3),.22); } .a4 { background: rgba(var(--l4),.22); }
+  .bad { background: rgba(var(--bad),.55); }
+  .dot { position: relative; }
+  .dot::after { content: "·"; position: absolute; left: 0; right: 0; text-align: center; color: rgba(255,255,255,.35); }
+  .bad.dot::after { color: #fff; }
+  /* 案 B: 細い縦線 */
+  .g1, .g2, .g3, .g4 { box-shadow: inset 1px 0 0 0 var(--gc); }
+  .g1 { --gc: rgb(var(--l1)); } .g2 { --gc: rgb(var(--l2)); } .g3 { --gc: rgb(var(--l3)); } .g4 { --gc: rgb(var(--l4)); }
+  .ul { box-shadow: inset 0 -2px 0 0 rgb(var(--bad)); }
+  /* プレビュー */
+  .md { position: absolute; left: 0; right: 0; top: 13px; bottom: 11px; overflow: hidden; padding: 2px 8px 0 10px;
+        font-family: "Noto Sans CJK JP", "Hiragino Sans", sans-serif; font-size: 9px; line-height: 12px; }
+  .md .l { position: relative; white-space: pre; height: 12px; }
+  .md .l.cur { background: var(--line); margin: 0 -8px 0 -10px; padding: 0 8px 0 10px; }
+  .md h1 { font-size: 13px; line-height: 17px; color: #fff; border-bottom: 1px solid #3c3c3c; margin-bottom: 2px; font-weight: 700; }
+  .md .li::before { content: "•"; position: absolute; color: var(--status); margin-left: -8px; }
+  .md .mk { color: #6b6b6b; font-family: "DejaVu Sans Mono", monospace; font-size: 9px; }
+  .md .lead { font-family: "DejaVu Sans Mono", monospace; font-size: 9px; }
+  .lv1 { padding-left: 9px; } .lv2 { padding-left: 18px; } .lv3 { padding-left: 27px; }
+  .cur .lv { position: absolute; left: 0; top: 0; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0 0; font-size: 13px; color: #bbb; }
+  .sw { display: inline-block; width: 22px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; }
+  table { border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+  td, th { border: 1px solid #333; padding: 4px 8px; text-align: left; vertical-align: top; }
+  th { background: #1b1b1b; }
+</style>
+</head>
+<body>
+<h1>zcode・字下げの見せ方（案、2026-12-14）</h1>
+<p class="lead"><b>決定（2026-12-15）: 案 A（色帯）。全部の言語のソース表示と、Markdown プレビューのカーソル行に敷き、ステータスバーには「ずれ N」だけを出す（「字下げ 2」の札は幅が足りないので出さない）。実装は <code>zc_ui::indentguide</code>。</b><br>Markdown のプレビューでは行頭の空白が見えないので、空白の数がばらばらでも気づけない。そこで<b>編集しているところ</b>
+（ソース表示、プレビューのカーソル行）では、行頭の空白をその文書の字下げ幅（この例は 2 空白）ごとに段に分けて色を付け、
+段に収まらない余りの空白を赤で見せる。例の文書は、3 行目の「たまねぎ」が 3 空白（1 つ多い）、8 行目の「フラックス」が 6 空白（段を 1 つ飛ばしている）。
+実寸 320×170 を 2 倍で表示。</p>
+<div class="legend">
+  <span><span class="sw" style="background:rgba(86,156,214,.5)"></span>1 段目</span>
+  <span><span class="sw" style="background:rgba(78,201,176,.5)"></span>2 段目</span>
+  <span><span class="sw" style="background:rgba(220,180,90,.5)"></span>3 段目</span>
+  <span><span class="sw" style="background:rgba(197,134,192,.5)"></span>4 段目（5 段目からまた青）</span>
+  <span><span class="sw" style="background:rgba(244,96,96,.8)"></span>段に収まらない空白（ずれ）</span>
+</div>
+
+<h2>いま</h2>
+<div class="grid">
+<figure>
+<div class="lcd-wrap"><div class="lcd">
+  <div class="tabs"><div class="tab">list.md</div></div>
+  <div class="md">
+    <div class="l" style="height:19px"><h1>買い物リスト</h1></div>
+    <div class="l li lv1">野菜</div>
+    <div class="l li lv2">にんじん</div>
+    <div class="l li lv2">たまねぎ</div>
+    <div class="l li lv3">じゃがいも</div>
+    <div class="l li lv1">工具</div>
+    <div class="l li lv2">はんだ</div>
+    <div class="l li lv3">フラックス</div>
+  </div>
+  <div class="status"><span>list.md &nbsp;Ln 1, Col 1 &nbsp;プレビュー</span><span>Markdown &nbsp;UTF-8</span></div>
+</div></div>
+<figcaption><b>1. いま・プレビュー</b> — 見た目は正しい。「たまねぎ」の空白が 1 つ多いことも、「フラックス」が段を飛ばしていることも分からない。</figcaption>
+</figure>
+
+<figure>
+<div class="lcd-wrap"><div class="lcd">
+  <div class="tabs"><div class="tab">list.md</div></div>
+  <div class="ed">
+    <div class="row"><span class="gut">1</span><span class="k"># 買い物リスト</span></div>
+    <div class="row"><span class="gut">2</span><span class="c">-</span> 野菜</div>
+    <div class="row"><span class="gut">3</span>  <span class="c">-</span> にんじん</div>
+    <div class="row cur"><span class="gut">4</span>   <span class="c">-</span> たまねぎ<span class="cursor"></span></div>
+    <div class="row"><span class="gut">5</span>    <span class="c">-</span> じゃがいも</div>
+    <div class="row"><span class="gut">6</span><span class="c">-</span> 工具</div>
+    <div class="row"><span class="gut">7</span>  <span class="c">-</span> はんだ</div>
+    <div class="row"><span class="gut">8</span>      <span class="c">-</span> フラックス</div>
+  </div>
+  <div class="status"><span>list.md &nbsp;Ln 4, Col 14 &nbsp;ソース</span><span>Markdown &nbsp;UTF-8</span></div>
+</div></div>
+<figcaption><b>2. いま・ソース表示</b> — 空白は見えないので、3 と 4 の違い、4 と 6 の違いを目で数えるしかない。</figcaption>
+</figure>
+</div>
+
+<h2>案 A: 段ごとの色帯（ソース表示）</h2>
+<div class="grid">
+<figure>
+<div class="lcd-wrap"><div class="lcd">
+  <div class="tabs"><div class="tab">list.md</div></div>
+  <div class="ed">
+    <div class="row"><span class="gut">1</span><span class="k"># 買い物リスト</span></div>
+    <div class="row"><span class="gut">2</span><span class="c">-</span> 野菜</div>
+    <div class="row"><span class="gut">3</span><span class="a1 dot"> </span><span class="a1 dot"> </span><span class="c">-</span> にんじん</div>
+    <div class="row cur"><span class="gut">4</span><span class="a1 dot"> </span><span class="a1 dot"> </span><span class="bad dot"> </span><span class="c">-</span> たまねぎ<span class="cursor"></span></div>
+    <div class="row"><span class="gut">5</span><span class="a1 dot"> </span><span class="a1 dot"> </span><span class="a2 dot"> </span><span class="a2 dot"> </span><span class="c">-</span> じゃがいも</div>
+    <div class="row"><span class="gut">6</span><span class="c">-</span> 工具</div>
+    <div class="row"><span class="gut">7</span><span class="a1 dot"> </span><span class="a1 dot"> </span><span class="c">-</span> はんだ</div>
+    <div class="row"><span class="gut">8</span><span class="a1 dot"> </span><span class="a1 dot"> </span><span class="a2 dot"> </span><span class="a2 dot"> </span><span class="a3 dot"> </span><span class="a3 dot"> </span><span class="c">-</span> フラックス</div>
+  </div>
+  <div class="status"><span>list.md &nbsp;Ln 4, Col 14 &nbsp;ソース</span><span><span class="chip">字下げ 2</span><span class="chip bad">ずれ 1</span> &nbsp;Markdown</span></div>
+</div></div>
+<figcaption><b>3. 色帯</b> — 2 空白ごとに 1 段ぶんの薄い色、空白には薄い点。余りの 1 空白は赤。
+「フラックス」は 1 段目→3 段目と色が 1 つ飛ぶので、段を飛ばしたことが色で分かる。ステータスバーに字下げ幅と、ずれた行の数。</figcaption>
+</figure>
+
+<figure>
+<div class="lcd-wrap"><div class="lcd">
+  <div class="tabs"><div class="tab">list.md</div></div>
+  <div class="ed">
+    <div class="row"><span class="gut">1</span><span class="k"># 買い物リスト</span></div>
+    <div class="row"><span class="gut">2</span><span class="c">-</span> 野菜</div>
+    <div class="row"><span class="gut">3</span><span class="g1"> </span> <span class="c">-</span> にんじん</div>
+    <div class="row cur"><span class="gut">4</span><span class="g1"> </span> <span class="ul"> </span><span class="c">-</span> たまねぎ<span class="cursor"></span></div>
+    <div class="row"><span class="gut">5</span><span class="g1"> </span> <span class="g2"> </span> <span class="c">-</span> じゃがいも</div>
+    <div class="row"><span class="gut">6</span><span class="c">-</span> 工具</div>
+    <div class="row"><span class="gut">7</span><span class="g1"> </span> <span class="c">-</span> はんだ</div>
+    <div class="row"><span class="gut">8</span><span class="g1"> </span> <span class="g2"> </span> <span class="g3"> </span> <span class="c">-</span> フラックス</div>
+  </div>
+  <div class="status"><span>list.md &nbsp;Ln 4, Col 14 &nbsp;ソース</span><span><span class="chip">字下げ 2</span><span class="chip bad">ずれ 1</span> &nbsp;Markdown</span></div>
+</div></div>
+<figcaption><b>4. 案 B: 細い縦線</b> — 段の始まりに 1px の色付きの線（VS Code の字下げガイドに近い）。
+画面が静かだが、320×170 では線が細くて、段の色を見分けにくい。余りの空白は赤い下線。</figcaption>
+</figure>
+</div>
+
+<h2>プレビューのカーソル行（案 A を当てた場合）</h2>
+<div class="grid">
+<figure>
+<div class="lcd-wrap"><div class="lcd">
+  <div class="tabs"><div class="tab">list.md</div></div>
+  <div class="md">
+    <div class="l" style="height:19px"><h1>買い物リスト</h1></div>
+    <div class="l li lv1">野菜</div>
+    <div class="l li lv2">にんじん</div>
+    <div class="l cur"><span style="padding-left:2px"></span><span class="lead"><span class="a1 dot"> </span><span class="a1 dot"> </span><span class="bad dot"> </span></span><span class="mk">- </span>たまねぎ<span class="cursor"></span></div>
+    <div class="l li lv3">じゃがいも</div>
+    <div class="l li lv1">工具</div>
+    <div class="l li lv2">はんだ</div>
+    <div class="l li lv3">フラックス</div>
+  </div>
+  <div class="status"><span>list.md &nbsp;Ln 4, Col 14 &nbsp;プレビュー</span><span><span class="chip">字下げ 2</span><span class="chip bad">ずれ 1</span> &nbsp;Markdown</span></div>
+</div></div>
+<figcaption><b>5. プレビュー・カーソル行</b> — カーソルを置いた行だけ、行頭の空白を色帯で見せる（本文の位置は、カーソルが無い行と同じ。今回の修正で揃えた）。
+ほかの行はいまのまま。ずれがある文書なら、ステータスバーの「ずれ 1」で気づける。</figcaption>
+</figure>
+
+<figure>
+<div style="width:640px;max-width:100%">
+<table>
+<tr><th>見せる場所</th><th>案</th></tr>
+<tr><td>ソース表示（Ctrl+Shift+V）</td><td>全部の行に色帯（案 A）か縦線（案 B）</td></tr>
+<tr><td>プレビューのカーソル行</td><td>その行だけ色帯（5）</td></tr>
+<tr><td>プレビューのほかの行</td><td>いまのまま（色は出さない）</td></tr>
+<tr><td>ステータスバー</td><td>「字下げ 2」と、ずれた行があれば赤い「ずれ N」</td></tr>
+<tr><td>Python などのコード</td><td>同じ仕組みが使える（Python の 4 空白の段も色帯で見える）。Markdown だけにするかは要相談</td></tr>
+</table>
+<p style="color:#bbb;font-size:13px;margin-top:8px">「ずれ」は、行頭の空白の数がその文書の字下げ幅で割り切れない行（タブと空白が混ざった行も）。字下げ幅は開いたときに中身から読む（今回の修正で入れた）。</p>
+</div>
+</figure>
+</div>
+</body>
+</html>

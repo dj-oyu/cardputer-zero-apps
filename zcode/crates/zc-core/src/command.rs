@@ -117,6 +117,8 @@ pub enum Command {
     ToggleCheckbox,
     Bold,
     Italic,
+    /// 開いている文書を ZClaw（実機の AI チャット）に送り、返事を新しいタブに出す。
+    SendToZClaw,
 
     // --- 日本語入力 ---
     /// かなモードへ（Ctrl+J）。かなモード中のキーは `zc-skk` が直接受け取る。

@@ -13,6 +13,7 @@ pub mod edbench;
 pub mod editor;
 pub mod fonts;
 pub mod fonttest;
+pub mod indent;
 pub mod intel;
 pub mod keylog;
 pub mod keytest;
@@ -21,6 +22,7 @@ pub mod remote;
 pub mod sample;
 pub mod save;
 pub mod stats;
+pub mod zclaw;
 
 use zc_core::{Canvas, Theme};
 use zc_font::{FontConfig, Fonts, RasterMode};
